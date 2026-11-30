@@ -720,7 +720,7 @@ function renderSide() {
     ${item("budget", "Budget")}
     ${item("todo", "To-do", "", todoOpen || "")}
     ${item("packing", "Packing", "", pk.total ? `${pk.done}/${pk.total}` : "")}
-    ${item("album", "Photos", "", Object.keys(T.photos).length || "")}
+    ${item("album", "Photos", "", Object.values(T.photos).filter(p => !p.bid).length || "")}
     ${item("sos", "Emergency card")}
     ${item("guide", "Country guide")}
     <a href="#/t/${cur.id}/print" class="side-item side-export ${tab === "print" ? "on" : ""}"><span>Export PDF</span></a>
@@ -1355,6 +1355,46 @@ function viewBookings(v) {
     const c = e.target.closest("[data-copy]"); if (c) { navigator.clipboard?.writeText(c.dataset.copy).then(() => toast("Copied " + esc(c.dataset.copy)), () => {}); }
   });
 }
+// ---- links: clickable everywhere, and a preview (photo, title, description) for listings like Airbnb
+const linkify = t => esc(t).replace(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, u => `<a class="ext" href="${u}" target="_blank" rel="noopener">${u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40)}${u.length > 48 ? "…" : ""} ↗</a>`);
+const firstUrl = t => (String(t || "").match(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/) || [])[0] || "";
+const bkLink = b => /^https?:\/\//.test(b.link || "") ? b.link : firstUrl(b.notes);
+const siteName = u => { try { return new URL(u).hostname.replace(/^www\./, "").replace(/\.(com|co\.\w\w|net|org)$/, ""); } catch { return ""; } };
+const previewTried = new Set();
+async function fetchPreview(id) {
+  const b = T.bookings[id], u = b && bkLink(b); if (!u || previewTried.has(id + u) || !navigator.onLine) return;
+  previewTried.add(id + u);
+  try {
+    const j = await fetch("https://api.microlink.io/?url=" + encodeURIComponent(u)).then(r => r.json());
+    if (j.status !== "success") return;
+    const d = j.data || {}, img = d.image?.url || "", title = (d.title || "").trim().replace(/\s*[·|–—-]\s*(Airbnb|Vrbo|Booking\.com|Expedia|Hotels\.com)\s*$/i, ""), generic = /^(airbnb|vrbo|booking\.com|expedia)[\s:|-]*/i.test(title) && title.length < 40;
+    const pv = { url: u, title: generic ? "" : title.slice(0, 140), desc: (d.description || "").trim().slice(0, 300), img: /^https:/.test(img) ? img : "", site: d.publisher || siteName(u), at: Date.now() };
+    if (cur && T.bookings[id] && bkLink(T.bookings[id]) === u) { T.bookings[id] = { ...T.bookings[id], preview: pv }; updateDoc(doc(fs, `trips/${cur.id}/bookings/${id}`), { preview: pv }).catch(() => {}); renderTrip(true); }
+  } catch {}
+}
+function bkPreview(id, b) {
+  const u = bkLink(b), pv = b.preview?.url === u ? b.preview : null, photos = Object.entries(T.photos).filter(([, p]) => p.bid === id).sort((a, c) => (a[1].created || 0) - (c[1].created || 0));
+  if (u && !pv) setTimeout(() => fetchPreview(id), 0);
+  const imgs = [...(pv?.img ? [{ src: pv.img, link: true }] : []), ...photos.map(([pid, p]) => ({ src: p.data, pid }))];
+  const isStay = (KINDS[b.kind] || KINDS.other).group === "lodging";
+  if (!u && !photos.length && !isStay) return "";
+  return `<div class="bk-pv">${imgs.length ? `<div class="bk-gal">${imgs.map((x, i) => `<img src="${esc(x.src)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-bkimg="${id}|${i}" ${x.link ? `onerror="this.remove()"` : ""}>`).join("")}</div>` : ""}
+    ${pv?.title || pv?.desc ? `<div class="bk-pv-t">${pv.title ? `<b>${esc(pv.title)}</b>` : ""}${pv.desc ? `<span class="hint">${esc(pv.desc)}</span>` : ""}</div>` : ""}
+    <div class="row" style="gap:8px;flex-wrap:wrap">${u ? `<a class="btn small" href="${esc(u)}" target="_blank" rel="noopener">View on ${esc(pv?.site || siteName(u) || "the site")} ↗</a>` : ""}${isStay || u ? `<label class="btn ghost small file-btn">📷 Add photos<input type="file" accept="image/*" multiple data-bkphotos="${id}"></label>` : ""}</div></div>`;
+}
+// adding photos to a booking, and opening them big
+document.addEventListener("change", async e => {
+  const inp = e.target.closest("[data-bkphotos]"); if (!inp || !cur) return;
+  const bid = inp.dataset.bkphotos, files = [...inp.files].filter(f => f.type.startsWith("image/")).slice(0, 12); inp.value = ""; let n = 0;
+  for (const f of files) { try { const data = await shrink(f, 1400, 300000), pid = uidGen(); T.photos[pid] = { bid, data, by: ME.email, created: Date.now(), cap: "" }; await setDoc(doc(fs, `trips/${cur.id}/photos/${pid}`), T.photos[pid]); n++; } catch {} }
+  if (n) { toast(`Added ${n} photo${n === 1 ? "" : "s"}.`); renderTrip(); }
+});
+document.addEventListener("click", e => {
+  const im = e.target.closest("[data-bkimg]"); if (!im || !cur) return;
+  const [bid, i] = im.dataset.bkimg.split("|"), b = T.bookings[bid], pv = b?.preview?.url === bkLink(b || {}) ? b.preview : null;
+  const list = [...(pv?.img ? [{ id: "_pv", data: pv.img, cap: pv.title || "", by: "" }] : []), ...Object.entries(T.photos).filter(([, p]) => p.bid === bid).map(([id, p]) => ({ id, ...p }))];
+  if (list[+i]) albumLightbox(list, list[+i].id);
+});
 function bookingCard(id, b) {
   const k = KINDS[b.kind] || KINDS.other, cost = num(b.cost);
   const conf = b.conf ? `<span>Confirmation <b class="copy mono" data-copy="${esc(b.conf)}" title="Copy">${esc(b.conf)}</b></span>` : "";
@@ -1378,7 +1418,7 @@ function bookingCard(id, b) {
   }
   if (k.group === "transport") body += statusHtml(id, b);
   const extra = reminderFacts(id) + loyaltyHtml(b); if (extra) body += `<div class="bk-extra">${extra}</div>`;
-  return `<article class="bk ${bkFocus === id ? "focus" : ""}" id="bk-${id}" style="--bc:${k.col}"><div class="bk-top"><div><div class="bk-kind">${esc(k.label)}</div><div class="bk-title">${esc(b.title || k.label)}</div></div><span class="row" style="gap:6px">${ticketBtn(id)}<button class="btn ghost small" type="button" data-bedit="${id}">Edit</button></span></div>${body}${b.notes ? `<p class="hint">${esc(b.notes)}</p>` : ""}</article>`;
+  return `<article class="bk ${bkFocus === id ? "focus" : ""}" id="bk-${id}" style="--bc:${k.col}"><div class="bk-top"><div><div class="bk-kind">${esc(k.label)}</div><div class="bk-title">${esc(b.title || k.label)}</div></div><span class="row" style="gap:6px">${ticketBtn(id)}<button class="btn ghost small" type="button" data-bedit="${id}">Edit</button></span></div>${bkPreview(id, b)}${body}${b.notes ? `<p class="hint bk-notes">${linkify(b.notes)}</p>` : ""}</article>`;
 }
 function bookingModal(id, kind, prefill = {}) {
   const b = id ? T.bookings[id] : { kind, split: members(), ...prefill };
@@ -1414,6 +1454,7 @@ function bookingModal(id, kind, prefill = {}) {
     <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" id="bm-planned" ${b.planned ? "checked" : ""}> Just an estimate (not paid yet)</label>
     <div class="field"><span>Split between</span><div class="splitbox">${members().map(e => `<label><input type="checkbox" data-split value="${esc(e)}" ${(b.split || members()).includes(e) ? "checked" : ""}> ${esc(nameOf(e))}</label>`).join("")}</div></div>
     <div class="field" data-g="lodging" id="bmNightsF"><span>Who's staying which nights</span><div id="bmNights"></div></div>
+    ${fld("link", "Link", "url", "Airbnb, hotel or booking page (https://…)", 'maxlength="600" inputmode="url"')}
     <label class="field" for="bm-notes">Notes<textarea id="bm-notes" data-k="notes" rows="2" maxlength="600">${esc(b.notes || "")}</textarea></label>
     <div class="row between">${id ? `<button class="btn danger" type="button" id="bmDel">Delete</button>` : "<span></span>"}<div class="row"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn accent" type="button" id="bmSave">Save</button></div></div>`, m => {
     $$("[data-close]", m).forEach(x => x.onclick = closeModal);
@@ -2023,6 +2064,8 @@ const HELP = [
   ["push", "Notifications", `<p>Wayfinder can send alerts to your lock screen even when it's closed: check-in opening, the last day to cancel, things to book, when to leave for a stop, and theme park alerts (waits dropping, Lightning Lanes, showtimes).</p>
     <p><b>On each phone:</b> on iPhone, open Wayfinder in Safari, tap <b>Share → Add to Home Screen</b>, and open it from the new icon (iOS 16.4 or newer). Then tap your picture → <b>🔔 Notifications</b>, turn them on and tap <b>Allow</b>. Tap <b>Send a test notification</b> to check.</p>
     <p><b>One-time setup (whoever runs the site):</b> a small program on Firebase sends the alerts. It's set up once from Google Cloud Shell, and the steps came with the setup files. Without it, alerts only show while Wayfinder is open on screen.</p>`],
+  ["links", "Links and photos on bookings", `<p>Paste the Airbnb, hotel or booking page into a booking's <b>Link</b> field. Everyone on the trip gets a <b>View on Airbnb</b> button, and Wayfinder pulls in the listing's main photo, title and description when the site allows it. Links typed in Notes are clickable too.</p>
+    <p>Tap <b>📷 Add photos</b> on a booking to add more pictures (screenshots of the listing, the view, the floor plan). Tap any photo to see it big.</p>`],
   ["wallet", "Ticket wallet", `<p>On any booking, tap <b>🎫 Tickets</b> to add boarding passes, park tickets, concert e-tickets or confirmation screenshots (photos, or PDFs up to 700 KB). Everyone on the trip can open them, and they work without signal once Wayfinder has loaded the trip. On the day, <b>Today</b> shows that day's tickets at the top. Turn your screen brightness up when you scan one.</p>`],
   ["leave", "Leave by and tight days", `<p>Give stops a time and <b>Today</b> tells you when to leave for the next one, counting the travel time from the stop before (or from where you are, if you tap <b>Use where I am</b>). While Wayfinder is open you get an alert 10 minutes before you need to go, and when it's time.</p>
     <p>In the <b>Itinerary</b>, stops with times show ⚠ when there isn't enough time to get there, and ⏱ when you'd only have a few minutes at the stop before.</p>`],
@@ -4225,7 +4268,7 @@ async function renderShare(token) {
 // ================================================================ SHARED PHOTO ALBUM
 const AL = { day: "", who: "" };
 function viewAlbum(v) {
-  const days = tripDays(), all = Object.entries(T.photos).map(([id, p]) => ({ id, ...p })).sort((a, b) => (a.day || "9").localeCompare(b.day || "9") || (a.created || 0) - (b.created || 0));
+  const days = tripDays(), all = Object.entries(T.photos).filter(([, p]) => !p.bid).map(([id, p]) => ({ id, ...p })).sort((a, b) => (a.day || "9").localeCompare(b.day || "9") || (a.created || 0) - (b.created || 0));
   const whos = [...new Set(all.map(p => p.by).filter(Boolean))];
   const list = all.filter(p => (!AL.day || p.day === AL.day) && (!AL.who || p.by === AL.who));
   const groups = {}; list.forEach(p => (groups[p.day || ""] ||= []).push(p));
@@ -4258,7 +4301,7 @@ function albumLightbox(list, id) {
   let k = list.findIndex(p => p.id === id); if (k < 0) return;
   const lb = document.createElement("div"); lb.className = "lightbox al-lb"; document.body.append(lb);
   const close = () => { lb.remove(); document.removeEventListener("keydown", key); };
-  const paint = () => { const p = list[k], mine = p.by === ME.email || isOwner();
+  const paint = () => { const p = list[k], mine = p.id !== "_pv" && (p.by === ME.email || isOwner());
     lb.innerHTML = `<img src="${esc(p.data)}" alt="${esc(p.cap || "Trip photo")}"><div class="al-bar" data-bar>
       <button class="iconbtn" type="button" data-nav="-1" ${k ? "" : "disabled"} aria-label="Previous">‹</button>
       <span class="grow">${mine ? `<input class="input" id="alCap" maxlength="120" placeholder="Add a caption" value="${esc(p.cap || "")}" aria-label="Caption">` : `<span>${esc(p.cap || "")}</span>`}<span class="hint">${p.by ? esc(nameOf(p.by)) : ""}${p.day ? " · " + esc(fmtD(p.day, { month: "short", day: "numeric" })) : ""}</span></span>
