@@ -1453,7 +1453,7 @@ function bookingModal(id, kind, prefill = {}) {
     <div class="fx-row" id="bmFx"><span id="bmLab">1 EUR =</span><input id="bm-rate" type="number" min="0" step="any" value="${esc(b.home === homeCur() && b.costRate ? b.costRate : "")}" aria-label="Exchange rate"><span id="bmHome">USD</span><b id="bmOut"></b><span class="hint" id="bmSrc"></span></div>
     <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" id="bm-planned" ${b.planned ? "checked" : ""}> Just an estimate (not paid yet)</label>
     <div class="field"><span>Split between</span><div class="splitbox">${members().map(e => `<label><input type="checkbox" data-split value="${esc(e)}" ${(b.split || members()).includes(e) ? "checked" : ""}> ${esc(nameOf(e))}</label>`).join("")}</div></div>
-    <div class="field" data-g="lodging" id="bmNightsF"><span>Who's staying which nights</span><div id="bmNights"></div></div>
+    <div class="field" data-g="lodging car" id="bmNightsF"><span id="bmNightsL">Who's staying which nights</span><div id="bmNights"></div></div>
     ${fld("link", "Link", "url", "Airbnb, hotel or booking page (https://…)", 'maxlength="600" inputmode="url"')}
     <label class="field" for="bm-notes">Notes<textarea id="bm-notes" data-k="notes" rows="2" maxlength="600">${esc(b.notes || "")}</textarea></label>
     <div class="row between">${id ? `<button class="btn danger" type="button" id="bmDel">Delete</button>` : "<span></span>"}<div class="row"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn accent" type="button" id="bmSave">Save</button></div></div>`, m => {
@@ -1496,22 +1496,25 @@ function bookingModal(id, kind, prefill = {}) {
     $("#bm-addr").addEventListener("input", () => { loc = null; });
     // nights: everyone ticked for every night by default; untick the nights someone isn't there
     let nightSel = b.nights ? JSON.parse(JSON.stringify(b.nights)) : {};
-    const nightsNow = () => stayNights($("#bm-checkIn")?.value, $("#bm-checkOut")?.value);
+    // stays split by night; rental cars by day (pick-up day up to the day before drop-off)
+    const isCar = () => (KINDS[$("#bm-kind").value] || KINDS.other).group === "car";
+    const nightsNow = () => isCar() ? stayNights($("#bm-depDate")?.value, $("#bm-arrDate")?.value) : stayNights($("#bm-checkIn")?.value, $("#bm-checkOut")?.value);
     const paintNights = () => {
       const ns = nightsNow(), who = $$("[data-split]", m).filter(x => x.checked).map(x => x.value), box = $("#bmNights");
-      if (!ns.length || !who.length) { box.innerHTML = `<p class="hint">Add check-in and check-out dates to split the cost by night.</p>`; return; }
+      $("#bmNightsL").textContent = isCar() ? "Who's using the car which days" : "Who's staying which nights";
+      if (!ns.length || !who.length) { box.innerHTML = `<p class="hint">${isCar() ? "Add the pick-up and drop-off dates to split the cost by day." : "Add check-in and check-out dates to split the cost by night."}</p>`; return; }
       const has = (e, n) => !nightSel[ekey(e)] || nightSel[ekey(e)].includes(n);
       const cost = num($("#bm-cost").value), sh = nightShares(cost, ns, who, Object.fromEntries(who.map(e => [e, nightSel[ekey(e)] || null])));
       box.innerHTML = `<div class="nights-wrap"><table class="nights"><thead><tr><th></th>${ns.map(n => `<th>${esc(fmtD(n, { weekday: "short" }))}<span>${esc(fmtD(n, { month: "numeric", day: "numeric" }))}</span></th>`).join("")}${cost ? `<th>Share</th>` : ""}</tr></thead>
         <tbody>${who.map(e => `<tr><th>${esc(nameOf(e))}</th>${ns.map(n => `<td><input type="checkbox" data-night="${esc(e)}|${n}" ${has(e, n) ? "checked" : ""} aria-label="${esc(nameOf(e))}, night of ${esc(fmtD(n, { month: "short", day: "numeric" }))}"></td>`).join("")}${cost ? `<td class="num">${esc(money(sh[e] || 0, { cents: true, cur: $("#bm-costCur").value }))}</td>` : ""}</tr>`).join("")}</tbody></table></div>
-        <p class="hint">Untick the nights someone isn't there. Each night's cost is split between whoever is staying that night.</p>`;
+        <p class="hint">${isCar() ? "Untick the days someone isn't on the trip. Each day's cost is split between whoever is there that day." : "Untick the nights someone isn't there. Each night's cost is split between whoever is staying that night."}</p>`;
     };
     $("#bmNights").addEventListener("change", e => { const c = e.target.closest("[data-night]"); if (!c) return;
       const [em, n] = c.dataset.night.split("|"), k = ekey(em), ns = nightsNow();
       let cur = nightSel[k] ? [...nightSel[k]] : [...ns]; cur = c.checked ? [...new Set([...cur, n])] : cur.filter(x => x !== n);
       if (ns.every(x => cur.includes(x))) delete nightSel[k]; else nightSel[k] = cur.filter(x => ns.includes(x)).sort();
       paintNights(); });
-    ["#bm-checkIn", "#bm-checkOut", "#bm-cost", "#bm-costCur"].forEach(q => $(q, m)?.addEventListener("change", paintNights));
+    ["#bm-checkIn", "#bm-checkOut", "#bm-depDate", "#bm-arrDate", "#bm-cost", "#bm-costCur", "#bm-kind"].forEach(q => $(q, m)?.addEventListener("change", paintNights));
     $$("[data-split]", m).forEach(x => x.addEventListener("change", paintNights));
     paintNights();
     if (id) $("#bmDel").onclick = () => { if (!armed) { armed = true; $("#bmDel").textContent = "Tap again to delete"; return; } delete T.bookings[id]; remove(tp("bookings/" + id)); closeModal(); renderTrip(); renderMap(); };
@@ -1521,7 +1524,7 @@ function bookingModal(id, kind, prefill = {}) {
       out.cost = num(out.cost); out.costCur = $("#bm-costCur").value; out.costRate = out.costCur === homeCur() ? 1 : num($("#bm-rate").value); out.home = homeCur();
       if (out.cost && !out.costRate) { $("#bm-rate").focus(); $("#bmSrc").textContent = `Add the exchange rate from ${out.costCur} to ${homeCur()} to save.`; return; }
       out.planned = $("#bm-planned").checked; out.split = $$("[data-split]", m).filter(x => x.checked).map(x => x.value);
-      { const ns = nightsNow(), keep = {}; if ((KINDS[k] || KINDS.other).group === "lodging" && ns.length) for (const e of out.split) { const v = nightSel[ekey(e)]; if (v) keep[ekey(e)] = v.filter(x => ns.includes(x)); }
+      { const ns = nightsNow(), keep = {}; if (["lodging", "car"].includes((KINDS[k] || KINDS.other).group) && ns.length) for (const e of out.split) { const v = nightSel[ekey(e)]; if (v) keep[ekey(e)] = v.filter(x => ns.includes(x)); }
         out.nights = Object.keys(keep).length ? keep : null; }
       out.stops = (KINDS[k] || KINDS.other).group === "transport" ? stops.filter(s => (s.at || "").trim()) : [];
       if (k === "flight") {
@@ -2059,7 +2062,7 @@ const HELP = [
     <p><b>One-time setup (trip owner):</b></p><ol><li>Open <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener">Gmail API in Google Cloud</a>, pick your Firebase project, and click <b>Enable</b>.</li>
     <li>In <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Google Auth Platform → Audience</a>: if it says <i>Testing</i>, add each person's Gmail under <b>Test users</b>.</li>
     <li>The first time, Google says it hasn't verified the app. That's expected for a personal app: click <b>Advanced → Go to …</b> and tick the box to allow reading email.</li></ol>`],
-  ["budget", "Budget and money", `<p>Log what you spend in any currency. Wayfinder converts it to the trip's home currency with that day's exchange rate, splits it between the people you pick, and works out who owes whom. Bookings with a cost count too. For a hotel or other stay, untick the nights someone isn't there under <b>Who's staying which nights</b>: each night's cost is split between whoever is staying that night.</p><p> To settle up, add how people can pay you (Venmo, PayPal, Cash App or Zelle). Whoever owes gets a pay button with the amount filled in.</p><p>When someone pays you back, tap <b>Record payment</b>, tick what it was for (the concert tickets, the hotel), and lower the amount if they only paid part. Each cost in <b>All costs</b> shows who's paid back and who still owes, and <b>Who owes whom</b> lists what each amount is for.</p>`],
+  ["budget", "Budget and money", `<p>Log what you spend in any currency. Wayfinder converts it to the trip's home currency with that day's exchange rate, splits it between the people you pick, and works out who owes whom. Bookings with a cost count too. For a hotel or other stay, untick the nights someone isn't there under <b>Who's staying which nights</b>: each night's cost is split between whoever is staying that night. Rental cars work the same way by day, under <b>Who's using the car which days</b>.</p><p> To settle up, add how people can pay you (Venmo, PayPal, Cash App or Zelle). Whoever owes gets a pay button with the amount filled in.</p><p>When someone pays you back, tap <b>Record payment</b>, tick what it was for (the concert tickets, the hotel), and lower the amount if they only paid part. Each cost in <b>All costs</b> shows who's paid back and who still owes, and <b>Who owes whom</b> lists what each amount is for.</p>`],
   ["lists", "To-do and packing", `<p><b>To-do</b> is shared: assign tasks and set due dates. <b>Packing</b> is private: everyone on the trip has their own list. <b>Suggested for this trip</b> at the top of Packing adds things the weather and destinations call for, like an umbrella when rain is likely or the right plug adapter.</p>`],
   ["push", "Notifications", `<p>Wayfinder can send alerts to your lock screen even when it's closed: check-in opening, the last day to cancel, things to book, when to leave for a stop, and theme park alerts (waits dropping, Lightning Lanes, showtimes).</p>
     <p><b>On each phone:</b> on iPhone, open Wayfinder in Safari, tap <b>Share → Add to Home Screen</b>, and open it from the new icon (iOS 16.4 or newer). Then tap your picture → <b>🔔 Notifications</b>, turn them on and tap <b>Allow</b>. Tap <b>Send a test notification</b> to check.</p>
@@ -3596,7 +3599,7 @@ function spendItems() {
   for (const [id, b] of Object.entries(T.bookings)) if (num(b.cost)) {
     const k = KINDS[b.kind] || KINDS.other, c = b.costCur || b.home || homeCur(), h = inHome(num(b.cost), c, b.costRate, b.home);
     out.push({ id, src: "booking", desc: b.title || k.label, orig: num(b.cost), cur: c, amount: h.v, noRate: !h.ok, approx: h.approx, category: k.cat, date: b.depDate || b.checkIn || b.date || "", paidBy: b.paidBy || "", split: b.split || [], planned: !!b.planned, kind: "expense", created: b.created || 0,
-      nightList: b.nights && (KINDS[b.kind] || KINDS.other).group === "lodging" ? stayNights(b.checkIn, b.checkOut) : null, nights: b.nights || null });
+      nightList: !b.nights ? null : (KINDS[b.kind] || KINDS.other).group === "lodging" ? stayNights(b.checkIn, b.checkOut) : (KINDS[b.kind] || KINDS.other).group === "car" ? stayNights(b.depDate, b.arrDate) : null, nights: b.nights || null });
   }
   return out.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")) || (b.created || 0) - (a.created || 0));
 }
